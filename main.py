@@ -19,23 +19,354 @@ HAND_CONNECTIONS = [
 
 MODEL_PATH = "hand_landmarker.task"
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
-WINDOW_NAME = "Dual-Hand Multi-Layer Spatial Vision"
+WINDOW_NAME = "Dynamic Quantum Particle & Spatial Vision"
 
 def ensure_model_exists():
-    """Mengunduh model hand_landmarker otomatis jika belum ada."""
     if not os.path.exists(MODEL_PATH):
         print("Mengunduh model MediaPipe Hand Landmarker...")
         urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
         print("Model berhasil diunduh.")
 
 def open_camera():
-    """Membuka webcam fisik menggunakan DirectShow."""
     cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
     if cap.isOpened():
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
         return cap
     return cv2.VideoCapture(0)
+
+def draw_korean_heart(frame, center_x, center_y, size=24, time_val=0):
+    """Merender bentuk Hati Merah 2D dengan efek denyut dan partikel bintang."""
+    pulse = 1.0 + 0.18 * math.sin(time_val * 8.0)
+    curr_size = size * pulse
+
+    t_vals = np.linspace(0, 2 * math.pi, 60)
+    heart_pts = []
+    for t in t_vals:
+        hx = 16 * (math.sin(t) ** 3)
+        hy = -(13 * math.cos(t) - 5 * math.cos(2*t) - 2 * math.cos(3*t) - math.cos(4*t))
+        px = int(center_x + (hx / 16.0) * curr_size)
+        py = int(center_y + (hy / 16.0) * curr_size)
+        heart_pts.append([px, py])
+
+    heart_pts_np = np.array([heart_pts], dtype=np.int32)
+    cv2.polylines(frame, heart_pts_np, isClosed=True, color=(160, 50, 255), thickness=5, lineType=cv2.LINE_AA)
+    cv2.fillPoly(frame, heart_pts_np, (35, 35, 245), lineType=cv2.LINE_AA)
+    cv2.polylines(frame, heart_pts_np, isClosed=True, color=(255, 120, 220), thickness=2, lineType=cv2.LINE_AA)
+
+    hl_x = int(center_x - curr_size * 0.32)
+    hl_y = int(center_y - curr_size * 0.38)
+    cv2.circle(frame, (hl_x, hl_y), int(max(2, curr_size * 0.16)), (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
+
+# ==============================================================================
+# ENGINE PARTIKEL DINAMIS KUANTUM (VORTEX TELUNJUK & REBOUND SUPERNOVA BURST)
+# ==============================================================================
+class DynamicMonoParticleSystem:
+    """
+    Sistem Partikel Dinamis Monokromatik:
+    1. Mode 2 Tangan: Efek SLOW-MOTION (Waktu melambat drastis, partikel bergerak slow-mo dramatis).
+    2. Kepal / Cubit Tangan: Partikel DIKUMPULKAN & TERSERAP padat ke dalam tangan (Charging Energy).
+    3. Lepas / Buka Kepalan: Partikel yang terkumpul MELEDAK MENYEBAR ke seluruh penjuru layar!
+    4. Telunjuk Menunjuk: Pusaran spiral dinamis berputar di ujung jari telunjuk.
+    5. Tanpa Tangan: Aliran melayang bebas dinamis di udara.
+    """
+    def __init__(self, num_particles=850, width=1280, height=720):
+        self.num_particles = num_particles
+        self.width = width
+        self.height = height
+
+        # Posisi & Kecepatan Partikel
+        self.pos = np.random.rand(num_particles, 2).astype(np.float32)
+        self.pos[:, 0] *= width
+        self.pos[:, 1] *= height
+
+        angle = np.random.uniform(0, 2 * math.pi, num_particles)
+        speed = np.random.uniform(2.5, 5.5, num_particles)
+        self.vel = np.stack([speed * np.cos(angle), speed * np.sin(angle)], axis=1).astype(np.float32)
+        self.sizes = np.random.randint(2, 4, size=num_particles)
+
+        # Properti Spiral Orbit Rasengan Raksasa di Ujung Telunjuk (Odama Rasengan Scale)
+        self.rasengan_layer = np.arange(num_particles) % 3
+        r0 = np.random.uniform(15.0, 45.0, size=num_particles)
+        r1 = np.random.uniform(40.0, 85.0, size=num_particles)
+        r2 = np.random.uniform(75.0, 140.0, size=num_particles)
+        self.rasengan_radii = np.where(self.rasengan_layer == 0, r0, np.where(self.rasengan_layer == 1, r1, r2)).astype(np.float32)
+
+        self.rasengan_speeds = np.where(self.rasengan_layer == 0, 16.0, np.where(self.rasengan_layer == 1, -19.0, 14.0)).astype(np.float32)
+        self.orbit_angles = np.random.uniform(0, 2 * math.pi, size=num_particles).astype(np.float32)
+
+        # Properti Piringan Galaxy 2 Tangan (Tersebar Rata 360 Derajat Penuh - Anti Numpuk / Anti Garis)
+        self.disk_angles = np.random.uniform(0, 2 * math.pi, size=num_particles).astype(np.float32)
+        self.disk_radii_ratio = np.sqrt(np.random.uniform(0.04, 1.0, size=num_particles)).astype(np.float32)
+        self.disk_phase = 0.0
+
+        # State Pengumpulan & Pelepasan Ledakan
+        self.was_gathering = False
+        self.last_gather_center = (640, 360)
+
+    def is_pointing(self, lms):
+        """
+        Mendeteksi pose menunjuk telunjuk.
+        Syarat: Jari telunjuk (8) lurus terentang ke atas/luar, sedangkan jari lainnya terlipat.
+        """
+        wrist = lms[0]
+        index_tip = lms[8]
+        index_pip = lms[6]
+
+        # Telunjuk harus terentang jauh dari pergelangan
+        dist_index_tip = math.hypot(index_tip[0] - wrist[0], index_tip[1] - wrist[1])
+        dist_index_pip = math.hypot(index_pip[0] - wrist[0], index_pip[1] - wrist[1])
+        
+        if dist_index_tip > dist_index_pip * 1.15:
+            # Cek jari tengah, manis, kelingking terlipat
+            folded = 0
+            for tip_idx, pip_idx in [(12, 10), (16, 14), (20, 18)]:
+                d_tip = math.hypot(lms[tip_idx][0] - wrist[0], lms[tip_idx][1] - wrist[1])
+                d_pip = math.hypot(lms[pip_idx][0] - wrist[0], lms[pip_idx][1] - wrist[1])
+                if d_tip < d_pip * 1.15:
+                    folded += 1
+
+            if folded >= 2:
+                # Kunci titik PERSIS di Ujung Jari Telunjuk (Landmark 8)
+                return True, (index_tip[0], index_tip[1])
+
+        return False, None
+
+    def is_fist_or_pinch(self, lms):
+        """Mendeteksi kepalan tangan penuh (seluruh 4 jari terlipat) atau cubitan."""
+        wrist = lms[0]
+        thumb_tip = lms[4]
+        index_tip = lms[8]
+
+        # 1. Cek Cubit Jempol - Telunjuk
+        pinch_dist = math.hypot(index_tip[0] - thumb_tip[0], index_tip[1] - thumb_tip[1])
+        if pinch_dist < 38:
+            return True, ((thumb_tip[0] + index_tip[0]) // 2, (thumb_tip[1] + index_tip[1]) // 2)
+
+        # 2. Cek Kepalan Tangan Penuh (Telunjuk WAJIB terlipat juga!)
+        all_folded = 0
+        for tip_idx, pip_idx in [(8, 6), (12, 10), (16, 14), (20, 18)]:
+            d_tip = math.hypot(lms[tip_idx][0] - wrist[0], lms[tip_idx][1] - wrist[1])
+            d_pip = math.hypot(lms[pip_idx][0] - wrist[0], lms[pip_idx][1] - wrist[1])
+            if d_tip < d_pip * 1.08:
+                all_folded += 1
+
+        # Semua 4 jari (termasuk telunjuk) harus terlipat untuk menjadi Kepalan Tangan
+        if all_folded >= 4:
+            palm_center = ((wrist[0] + lms[9][0]) // 2, (wrist[1] + lms[9][1]) // 2)
+            return True, palm_center
+
+        return False, None
+
+    def trigger_supernova_burst(self, center_pt, shockwave_power=24.0):
+        """
+        Memicu gelombang kejut repulsi murni TANPA memindahkan (teleport) posisi partikel.
+        Setiap partikel terpental menjauh secara dinamis dari posisi fisiknya saat ini!
+        """
+        cx, cy = center_pt
+        dx = self.pos[:, 0] - cx
+        dy = self.pos[:, 1] - cy
+        dist = np.sqrt(dx*dx + dy*dy) + 1e-4
+
+        # Arah menjauh radial dari pusat tangan berdasarkan posisi partikel saat ini
+        dir_x = dx / dist
+        dir_y = dy / dist
+
+        # Turbulensi sebaran alami
+        rand_tangent = np.random.uniform(-0.35, 0.35, size=self.num_particles)
+        blast_force = np.random.uniform(shockwave_power * 0.7, shockwave_power * 1.3, size=self.num_particles)
+
+        # Berikan impuls dorongan kecepatan keluar seketika
+        self.vel[:, 0] = (dir_x + (-dir_y * rand_tangent)) * blast_force
+        self.vel[:, 1] = (dir_y + (dir_x * rand_tangent)) * blast_force
+
+    def update_and_render(self, frame, hands_data, time_val):
+        h, w, _ = frame.shape
+
+        overlay = frame.copy()
+        cv2.rectangle(overlay, (0, 0), (w, h), (8, 12, 16), cv2.FILLED)
+        cv2.addWeighted(overlay, 0.45, frame, 0.55, 0, frame)
+
+        status_msg = ""
+        is_pointing_mode = False
+        pointing_pt = None
+
+        is_gathering_mode = False
+        gather_pt = None
+
+        # 1. ANALISIS KONDISI TANGAN (PRIORITASKAN CEK MENUNJUK TELUNJUK TERLEBIH DAHULU)
+        if hands_data:
+            lms = hands_data[0]["landmarks"]
+
+            # PRIORITAS 1: Cek apakah sedang Menunjuk dengan Jari Telunjuk
+            is_pointing_mode, pointing_pt = self.is_pointing(lms)
+
+            # PRIORITAS 2: Jika tidak sedang menunjuk, cek apakah sedang Mengepal / Mencubit
+            if not is_pointing_mode:
+                for hand in hands_data:
+                    is_closed, c_pt = self.is_fist_or_pinch(hand["landmarks"])
+                    if is_closed:
+                        is_gathering_mode = True
+                        gather_pt = c_pt
+                        break
+
+        # 2. DETEKSI PELEPASAN DARI MENGUMPULKAN -> DILEPAS (TRIGGER SUPERNOVA BURST DARI POSISI SAAT INI)
+        if self.was_gathering and not is_gathering_mode:
+            self.trigger_supernova_burst(self.last_gather_center, shockwave_power=24.0)
+            status_msg = "💥 SHOCKWAVE BURST: PARTIKEL TERPENTAL MENYEBAR DARI POSISINYA!"
+            print("[Partikel] Shockwave Burst Triggered!")
+
+        if is_gathering_mode and gather_pt:
+            self.last_gather_center = gather_pt
+
+        self.was_gathering = is_gathering_mode
+
+        # 3. EKSEKUSI VEKTOR FISIKA
+        if is_pointing_mode and pointing_pt:
+            # 🌀 MODE 1: 1 TANGAN MENUNJUK -> RASENGAN CHAKRA VORTEX PERSIS DI UJUNG TELUNJUK
+            px_idx, py_idx = pointing_pt
+
+            # Hitung posisi target orbit multi-layer Rasengan yang berputar kencang
+            current_angles = self.orbit_angles + self.rasengan_speeds * time_val
+            target_x = px_idx + self.rasengan_radii * np.cos(current_angles)
+            target_y = py_idx + self.rasengan_radii * np.sin(current_angles)
+
+            # Tarik cepat & presisi ke ujung jari telunjuk
+            dx = target_x - self.pos[:, 0]
+            dy = target_y - self.pos[:, 1]
+            self.vel[:, 0] = self.vel[:, 0] * 0.45 + dx * 0.45
+            self.vel[:, 1] = self.vel[:, 1] * 0.45 + dy * 0.45
+
+            # VISUAL RASENGAN: Cincin Orbit Chakra & Inti Cahaya di Ujung Telunjuk (Skala Besar)
+            pulse_core = int(45 + 8 * math.sin(time_val * 24.0))
+            cv2.circle(frame, (px_idx, py_idx), pulse_core, (0, 255, 255), 2, cv2.LINE_AA)
+            cv2.circle(frame, (px_idx, py_idx), pulse_core + 25, (0, 200, 255), 1, cv2.LINE_AA)
+
+            rot_angle = int((time_val * 360.0) % 360)
+            cv2.ellipse(frame, (px_idx, py_idx), (pulse_core + 35, pulse_core + 12), rot_angle, 0, 360, (255, 255, 0), 1, cv2.LINE_AA)
+            cv2.ellipse(frame, (px_idx, py_idx), (pulse_core + 12, pulse_core + 35), -rot_angle * 1.5, 0, 360, (255, 200, 0), 1, cv2.LINE_AA)
+            cv2.circle(frame, (px_idx, py_idx), 9, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
+
+            self.pos += self.vel
+            status_msg = "🌀 GIANT RASENGAN VORTEX: BOLA CHAKRA RAKSASA DI UJUNG TELUNJUK!"
+
+        elif is_gathering_mode and gather_pt:
+            # 🧲 MODE 2: SERAP CEPAT & SLINGSHOT GRAVITASI TANPA TELEPORTASI
+            cx, cy = gather_pt
+            dx = cx - self.pos[:, 0]
+            dy = cy - self.pos[:, 1]
+            dist = np.sqrt(dx*dx + dy*dy) + 1.0
+
+            pull_accel = 18.0
+            self.vel[:, 0] = (dx / dist) * pull_accel + self.vel[:, 0] * 0.65
+            self.vel[:, 1] = (dy / dist) * pull_accel + self.vel[:, 1] * 0.65
+
+            # Partikel yang melintas di pusat tangan mengalami pantulan slingshot keluar secara mulus
+            near_mask = dist < 30.0
+            if np.any(near_mask):
+                num_near = np.sum(near_mask)
+                blast_angles = np.random.uniform(0, 2 * math.pi, size=num_near)
+                blast_speeds = np.random.uniform(16.0, 28.0, size=num_near)
+
+                self.vel[near_mask, 0] = blast_speeds * np.cos(blast_angles)
+                self.vel[near_mask, 1] = blast_speeds * np.sin(blast_angles)
+
+            pulse_r = int(22 + 6 * math.sin(time_val * 18.0))
+            cv2.circle(frame, gather_pt, pulse_r, (0, 255, 255), 2, cv2.LINE_AA)
+            cv2.circle(frame, gather_pt, pulse_r + 10, (0, 200, 255), 1, cv2.LINE_AA)
+            cv2.circle(frame, gather_pt, 6, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
+
+            self.pos += self.vel
+            status_msg = "💥 ABSORPTION & DYNAMIC REBOUND: TERSEDOT & MELEDAK MENYEBAR SECARA ORGANIK!"
+
+        elif len(hands_data) >= 2:
+            # ⏱️ MODE 3: KEDUA TANGAN MELEBAR -> PIRINGAN GALAXY 360 DERAJAT TERSEBAR RATA (ANTI-NUMPUK / ANTI-GARIS)
+            h1 = hands_data[0]["landmarks"][9]
+            h2 = hands_data[1]["landmarks"][9]
+            
+            left_pt = h1 if h1[0] < h2[0] else h2
+            right_pt = h2 if h1[0] < h2[0] else h1
+
+            mid_x = (left_pt[0] + right_pt[0]) // 2
+            mid_y = (left_pt[1] + right_pt[1]) // 2
+
+            # Jarak rentang antar kedua tangan
+            hands_span = math.hypot(right_pt[0] - left_pt[0], right_pt[1] - left_pt[1])
+            galaxy_radius = max(100.0, hands_span * 0.70)
+
+            # Hitung sudut kemiringan dalam radian & derajat
+            delta_x = right_pt[0] - left_pt[0]
+            delta_y = right_pt[1] - left_pt[1]
+            tilt_angle_rad = math.atan2(delta_y, max(delta_x, 1))
+            tilt_angle_deg = int(math.degrees(tilt_angle_rad))
+
+            # KURVA KECEPATAN PROGRESIF (Miring dikit = sangat pelan, Miring banyak = baru makin cepat)
+            norm_tilt = min(1.0, abs(tilt_angle_rad) / (math.pi / 2.5))
+            progressive_speed = (norm_tilt ** 2.2) * 12.0
+            direction_sign = 1.0 if tilt_angle_rad >= 0 else -1.0
+            
+            # Putar fase global piringan galaxy
+            if norm_tilt < 0.08:
+                # Sejajar Datar: Melayang tenang slow-motion
+                self.disk_phase += 0.003
+            else:
+                self.disk_phase += direction_sign * progressive_speed * 0.015
+
+            # HITUNG POSISI SETIAP PARTIKEL DALAM PIRINGAN GALAXY 360 DERAJAT LENGKAP
+            cur_angles = self.disk_angles + self.disk_phase
+            target_r = self.disk_radii_ratio * galaxy_radius
+            target_x = mid_x + target_r * np.cos(cur_angles)
+            target_y = mid_y + target_r * np.sin(cur_angles)
+
+            # Tarik partikel secara stabil dan halus ke posisi target piringan 360 derajatnya
+            dx = target_x - self.pos[:, 0]
+            dy = target_y - self.pos[:, 1]
+            self.vel[:, 0] = self.vel[:, 0] * 0.55 + dx * 0.45
+            self.vel[:, 1] = self.vel[:, 1] * 0.55 + dy * 0.45
+            self.pos += self.vel
+
+            # VISUAL KOKPIT: Garis Kemudi & Cincin Galaxy Antar-Tangan (Warna Putih Bersih)
+            cv2.line(frame, (left_pt[0], left_pt[1]), (right_pt[0], right_pt[1]), (255, 255, 255), 2, cv2.LINE_AA)
+            cv2.circle(frame, (left_pt[0], left_pt[1]), 7, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
+            cv2.circle(frame, (right_pt[0], right_pt[1]), 7, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
+            cv2.circle(frame, (mid_x, mid_y), int(galaxy_radius * 0.4), (255, 255, 255), 1, cv2.LINE_AA)
+            cv2.circle(frame, (mid_x, mid_y), int(galaxy_radius), (255, 255, 255), 1, cv2.LINE_AA)
+
+            speed_display = progressive_speed / 3.0
+            status_msg = f"🌌 GALAXY 2 TANGAN: SUDUT {tilt_angle_deg:+d}° | KECEPATAN {speed_display:.1f}x (TERSEBAR RATA 360°)"
+
+        else:
+            # 🌊 MODE 4: ALIRAN KOSMIK DINAMIS MERATA (ANTI-NUMPUK & ANTI-GARIS)
+            t = time_val * 1.5
+            noise_x = np.sin(self.pos[:, 1] * 0.006 + t + self.disk_angles) * 1.8 + np.random.uniform(-0.3, 0.3, self.num_particles)
+            noise_y = np.cos(self.pos[:, 0] * 0.006 - t * 0.8 + self.disk_angles * 1.4) * 1.8 + np.random.uniform(-0.3, 0.3, self.num_particles)
+            
+            self.vel[:, 0] = self.vel[:, 0] * 0.94 + noise_x * 0.16
+            self.vel[:, 1] = self.vel[:, 1] * 0.94 + noise_y * 0.16
+            self.pos += self.vel
+            status_msg = "🌊 AMBIENT FLOW: PARTIKEL MELAYANG DINAMIS MERATA (ANTI-NUMPUK)"
+
+        # Pantulan & Wrap Batas Layar
+        mask_x_low = self.pos[:, 0] < 0
+        mask_x_high = self.pos[:, 0] >= w
+        self.vel[mask_x_low | mask_x_high, 0] *= -0.8
+        self.pos[:, 0] = np.clip(self.pos[:, 0], 0, w - 1)
+
+        mask_y_low = self.pos[:, 1] < 0
+        mask_y_high = self.pos[:, 1] >= h
+        self.vel[mask_y_low | mask_y_high, 1] *= -0.8
+        self.pos[:, 1] = np.clip(self.pos[:, 1], 0, h - 1)
+
+        # 4. RENDER PARTIKEL BULAT BERSIH & TERANG (ELECTRIC CYAN & INTI PUTIH)
+        particle_color = (255, 240, 50)   # Cyan Neon
+        core_color = (255, 255, 255)       # Titik Inti Putih
+
+        for i in range(self.num_particles):
+            px, py = int(self.pos[i, 0]), int(self.pos[i, 1])
+            cv2.circle(frame, (px, py), self.sizes[i], particle_color, cv2.FILLED, cv2.LINE_AA)
+            cv2.circle(frame, (px, py), 1, core_color, cv2.FILLED, cv2.LINE_AA)
+
+        return frame, status_msg
 
 class HandTracker:
     def __init__(self, max_hands=2):
@@ -59,7 +390,6 @@ class HandTracker:
         hands_data = []
         if results.hand_landmarks:
             for idx, hand_lms in enumerate(results.hand_landmarks):
-                # Deteksi label tangan (Left / Right)
                 hand_label = "Right" if idx == 0 else "Left"
                 if results.handedness and idx < len(results.handedness):
                     hand_label = results.handedness[idx][0].category_name
@@ -73,21 +403,9 @@ class HandTracker:
                     "landmarks": landmarks_px
                 })
 
-                # Warna skeleton: Hijau Cyan untuk Tangan Kiri, Magenta untuk Tangan Kanan
-                skel_color = (0, 255, 200) if hand_label == "Left" else (240, 50, 255)
-
-                for start_idx, end_idx in HAND_CONNECTIONS:
-                    pt1 = landmarks_px[start_idx]
-                    pt2 = landmarks_px[end_idx]
-                    cv2.line(frame, pt1, pt2, skel_color, 2, cv2.LINE_AA)
-
-                for pt in landmarks_px:
-                    cv2.circle(frame, pt, 3, (0, 255, 255), cv2.FILLED, cv2.LINE_AA)
-
         return frame, hands_data
 
 class FilterEngine:
-    """Koleksi filter visual teroptimasi."""
     @staticmethod
     def apply_invert(frame):
         return cv2.bitwise_not(frame)
@@ -155,150 +473,77 @@ class FilterEngine:
         else:
             return frame
 
-class MultiLayerSpatialBridge:
-    """
-    Membagi area di antara tangan kiri dan tangan kanan menjadi beberapa Layer bertingkat (1 - 5 Layer).
-    - Tangan Kiri: Menambah jumlah layer (1 -> 2 -> 3 -> 4 -> 5 -> 1)
-    - Tangan Kanan: Mengganti tema efek filter
-    """
+class FingerBridgedLayerSystem:
     def __init__(self):
         self.filter_engine = FilterEngine()
-        self.num_layers = 2 # Default 2 layer
+        self.num_layers = 1
         self.base_filter_idx = 0
         
-        # Daftar Efek Filter yang Tersedia
         self.filter_pool = [
-            "INVERT",
             "NEON_EDGE",
-            "PIXELATE",
             "THERMAL",
+            "PIXELATE",
+            "INVERT",
             "CARTOON",
             "HOLO",
             "GLITCH"
         ]
 
-        # Warna Garis Pembatas Tiap Layer
-        self.layer_border_colors = [
-            (0, 255, 255),  # Kuning Neon
-            (0, 255, 120),  # Hijau Emerald
-            (255, 0, 255),  # Magenta
-            (0, 180, 255),  # Oranye
-            (255, 220, 0)   # Cyan
+        self.layer_colors = [
+            (255, 255, 255),
+            (255, 255, 255),
+            (255, 255, 255),
+            (255, 255, 255),
+            (255, 255, 255)
+        ]
+
+        self.layer_finger_bridges = [
+            (8, 4, "L1: Telunjuk-Jempol"),
+            (8, 12, "L2: Telunjuk-Tengah"),
+            (12, 16, "L3: Tengah-Manis"),
+            (16, 20, "L4: Manis-Kelingking"),
+            (20, 0, "L5: Kelingking-Telapak")
         ]
 
     def add_layer(self):
-        """Tangan Kiri Interaksi: Menambah jumlah layer."""
         self.num_layers = (self.num_layers % 5) + 1
         return self.num_layers
 
     def next_filter_effect(self):
-        """Tangan Kanan Interaksi: Mengganti tema filter."""
         self.base_filter_idx = (self.base_filter_idx + 1) % len(self.filter_pool)
         return self.filter_pool[self.base_filter_idx]
 
     def render_single_hand(self, original_frame, hand_data):
-        """
-        Mode 1 Tangan: Membentuk poligon spasial dari:
-        - Pergelangan/Telapak Tangan [0]
-        - Ujung Ibu Jari [4]
-        - Ujung Telunjuk [8]
-        - Ujung Kelingking [20]
-        """
         h, w, _ = original_frame.shape
         lms = hand_data["landmarks"]
 
-        p_wrist = np.array(lms[0], dtype=np.float32)
-        p_thumb = np.array(lms[4], dtype=np.float32)
-        p_index = np.array(lms[8], dtype=np.float32)
-        p_pinky = np.array(lms[20], dtype=np.float32)
+        p_wrist = lms[0]
+        p_thumb = lms[4]
+        p_index = lms[8]
+        p_pinky = lms[20]
 
-        # 4 Simpul Utama 1 Tangan
-        raw_pts = np.array([p_wrist, p_thumb, p_index, p_pinky], dtype=np.int32)
-        hull = cv2.convexHull(raw_pts)
+        pts = np.array([p_wrist, p_thumb, p_index, p_pinky], dtype=np.int32)
+        hull = cv2.convexHull(pts)
 
-        n = self.num_layers
-        composed_frame = original_frame.copy()
+        mask = np.zeros((h, w), dtype=np.uint8)
+        cv2.fillPoly(mask, [hull], 255)
 
-        if n == 1:
-            # 1 Layer: Isi penuh poligon tangan tunggal
-            mask = np.zeros((h, w), dtype=np.uint8)
-            cv2.fillPoly(mask, [hull], 255)
+        filt_name = self.filter_pool[self.base_filter_idx]
+        filtered_canvas = self.filter_engine.get_filter_by_name(original_frame, filt_name)
 
-            filt_name = self.filter_pool[self.base_filter_idx]
-            filtered_canvas = self.filter_engine.get_filter_by_name(original_frame, filt_name)
+        mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+        composed_frame = np.where(mask_3ch == 255, filtered_canvas, original_frame)
 
-            mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
-            composed_frame = np.where(mask_3ch == 255, filtered_canvas, composed_frame)
+        cv2.polylines(composed_frame, [hull], isClosed=True, color=(255, 255, 255), thickness=2, lineType=cv2.LINE_AA)
 
-            # Garis Luar Poligon Neon
-            cv2.polylines(composed_frame, [hull], isClosed=True, color=(0, 255, 255), thickness=2, lineType=cv2.LINE_AA)
-            for pt in hull:
-                cv2.circle(composed_frame, (pt[0][0], pt[0][1]), 6, (0, 255, 200), cv2.FILLED, cv2.LINE_AA)
-                cv2.circle(composed_frame, (pt[0][0], pt[0][1]), 10, (0, 200, 255), 1, cv2.LINE_AA)
+        for pt in [p_wrist, p_thumb, p_index, p_pinky]:
+            cv2.circle(composed_frame, pt, 4, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
 
-            # Label Filter
-            cx = int(np.mean(hull[:, 0, 0]))
-            cy = int(np.mean(hull[:, 0, 1]))
-            cv2.putText(composed_frame, f"1-HAND: {filt_name}", (cx - 50, cy),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2, cv2.LINE_AA)
+        return composed_frame, 1
 
-        else:
-            # Multi-Layer (2-5 Layer) di dalam 1 Tangan (Interpolasi Sisi Jempol-Telunjuk ke Sisi Telapak-Kelingking)
-            edge_left_top, edge_left_bot = p_thumb, p_wrist
-            edge_right_top, edge_right_bot = p_index, p_pinky
-
-            for k in range(n):
-                t_start = (1.0 - (k / n)) * edge_left_top + (k / n) * edge_right_top
-                t_end   = (1.0 - ((k + 1) / n)) * edge_left_top + ((k + 1) / n) * edge_right_top
-
-                b_start = (1.0 - (k / n)) * edge_left_bot + (k / n) * edge_right_bot
-                b_end   = (1.0 - ((k + 1) / n)) * edge_left_bot + ((k + 1) / n) * edge_right_bot
-
-                layer_quad = np.array([
-                    [int(t_start[0]), int(t_start[1])],
-                    [int(t_end[0]), int(t_end[1])],
-                    [int(b_end[0]), int(b_end[1])],
-                    [int(b_start[0]), int(b_start[1])]
-                ], dtype=np.int32)
-
-                mask = np.zeros((h, w), dtype=np.uint8)
-                cv2.fillPoly(mask, [layer_quad], 255)
-
-                filt_idx = (self.base_filter_idx + k) % len(self.filter_pool)
-                filt_name = self.filter_pool[filt_idx]
-                filtered_canvas = self.filter_engine.get_filter_by_name(original_frame, filt_name)
-
-                mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
-                composed_frame = np.where(mask_3ch == 255, filtered_canvas, composed_frame)
-
-                border_col = self.layer_border_colors[k % len(self.layer_border_colors)]
-                cv2.polylines(composed_frame, [layer_quad], isClosed=True, color=border_col, thickness=2, lineType=cv2.LINE_AA)
-
-            # Garis Luar Poligon Induk
-            cv2.polylines(composed_frame, [hull], isClosed=True, color=(0, 255, 255), thickness=2, lineType=cv2.LINE_AA)
-
-        # Tandai 4 titik simpul pembentuk
-        node_labels = ["Wrist", "Thumb", "Index", "Pinky"]
-        for p_v, lbl in zip([p_wrist, p_thumb, p_index, p_pinky], node_labels):
-            vx, vy = int(p_v[0]), int(p_v[1])
-            cv2.circle(composed_frame, (vx, vy), 6, (0, 255, 200), cv2.FILLED, cv2.LINE_AA)
-            cv2.circle(composed_frame, (vx, vy), 10, (0, 200, 255), 1, cv2.LINE_AA)
-            cv2.putText(composed_frame, lbl, (vx + 8, vy - 8),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
-
-        return composed_frame, n
-
-    def process(self, original_frame, hands_data):
+    def render_dual_hand_bridged_layers(self, original_frame, hands_data):
         h, w, _ = original_frame.shape
 
-        if not hands_data:
-            return original_frame, 0
-
-        # JIKA 1 TANGAN: MODE POLIGON TELAPAK-JEMPOL-TELUNJUK-KELINGKING
-        if len(hands_data) == 1:
-            return self.render_single_hand(original_frame, hands_data[0])
-
-        # JIKA 2 TANGAN: MODE JEMBATAN MULTI-LAYER KIRI KE KANAN
         hand_left = None
         hand_right = None
         for h_d in hands_data:
@@ -314,157 +559,135 @@ class MultiLayerSpatialBridge:
         l_lms = hand_left["landmarks"]
         r_lms = hand_right["landmarks"]
 
-        # Titik Sudut Utama Tangan Kiri (Telunjuk [8], Ibu Jari [4], Pergelangan [0])
-        l_top = np.array(l_lms[8], dtype=np.float32)
-        l_bot = np.array(l_lms[4], dtype=np.float32)
-
-        # Titik Sudut Utama Tangan Kanan (Telunjuk [8], Ibu Jari [4], Pergelangan [0])
-        r_top = np.array(r_lms[8], dtype=np.float32)
-        r_bot = np.array(r_lms[4], dtype=np.float32)
-
-        n = self.num_layers
         composed_frame = original_frame.copy()
 
-        # Render n layer bertingkat dari Tangan Kiri ke Tangan Kanan
-        for k in range(n):
-            # Interpolasi garis batas atas dan bawah untuk Layer k
-            t_start = (1.0 - (k / n)) * l_top + (k / n) * r_top
-            t_end   = (1.0 - ((k + 1) / n)) * l_top + ((k + 1) / n) * r_top
+        for k in range(self.num_layers):
+            idx_top, idx_bot, _ = self.layer_finger_bridges[k]
 
-            b_start = (1.0 - (k / n)) * l_bot + (k / n) * r_bot
-            b_end   = (1.0 - ((k + 1) / n)) * l_bot + ((k + 1) / n) * r_bot
+            pt_l_top = l_lms[idx_top]
+            pt_r_top = r_lms[idx_top]
+            pt_r_bot = r_lms[idx_bot]
+            pt_l_bot = l_lms[idx_bot]
 
-            # Poligon Quad untuk Layer k
-            layer_quad = np.array([
-                [int(t_start[0]), int(t_start[1])],
-                [int(t_end[0]), int(t_end[1])],
-                [int(b_end[0]), int(b_end[1])],
-                [int(b_start[0]), int(b_start[1])]
+            bridge_quad = np.array([
+                pt_l_top,
+                pt_r_top,
+                pt_r_bot,
+                pt_l_bot
             ], dtype=np.int32)
 
-            # Buat mask untuk Layer k
             mask = np.zeros((h, w), dtype=np.uint8)
-            cv2.fillPoly(mask, [layer_quad], 255)
+            cv2.fillPoly(mask, [bridge_quad], 255)
 
-            # Pilih filter untuk layer ini
             filt_idx = (self.base_filter_idx + k) % len(self.filter_pool)
             filt_name = self.filter_pool[filt_idx]
-
-            # Hasilkan frame filter
             filtered_canvas = self.filter_engine.get_filter_by_name(original_frame, filt_name)
 
-            # Komposisikan ke frame
             mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
             composed_frame = np.where(mask_3ch == 255, filtered_canvas, composed_frame)
 
-            # Gambar Garis Pembatas Layer
-            border_col = self.layer_border_colors[k % len(self.layer_border_colors)]
-            cv2.polylines(composed_frame, [layer_quad], isClosed=True, color=border_col, thickness=2, lineType=cv2.LINE_AA)
+            border_col = (255, 255, 255)
+            cv2.polylines(composed_frame, [bridge_quad], isClosed=True, color=border_col, thickness=2, lineType=cv2.LINE_AA)
 
-            # Label Nama Layer & Filter di Tengah Layer
-            mid_x = int((t_start[0] + t_end[0] + b_start[0] + b_end[0]) / 4)
-            mid_y = int((t_start[1] + t_end[1] + b_start[1] + b_end[1]) / 4)
-            cv2.putText(composed_frame, f"L{k+1}: {filt_name}", (mid_x - 45, mid_y),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
+            for p in [pt_l_top, pt_r_top, pt_r_bot, pt_l_bot]:
+                cv2.circle(composed_frame, p, 4, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
 
-        return composed_frame, n
+        return composed_frame, self.num_layers
+
+    def process(self, original_frame, hands_data):
+        if not hands_data:
+            return original_frame, 0
+
+        if len(hands_data) == 1:
+            return self.render_single_hand(original_frame, hands_data[0])
+        else:
+            return self.render_dual_hand_bridged_layers(original_frame, hands_data)
 
 class DualGestureController:
-    """
-    Mendeteksi peran interaksi terpisah:
-    - Tangan Kiri: Cubit Jempol-Telunjuk -> Tambah Layer (+1)
-    - Tangan Kanan: Cubit Jempol-Telunjuk -> Ganti Efek Filter
-    """
-    def __init__(self, pinch_threshold=35, cooldown_sec=0.6):
+    def __init__(self, pinch_threshold=38, cooldown_sec=0.55):
         self.pinch_threshold = pinch_threshold
         self.cooldown_sec = cooldown_sec
-        self.last_left_trigger = 0
-        self.last_right_trigger = 0
+        self.last_both_trigger = 0
+        self.last_single_trigger = 0
 
     @staticmethod
     def calculate_distance(pt1, pt2):
         return math.hypot(pt2[0] - pt1[0], pt2[1] - pt1[1])
 
-    def is_fist(self, lms):
+    def is_korean_finger_heart(self, lms):
+        thumb_tip = lms[4]
+        index_tip = lms[8]
         wrist = lms[0]
-        finger_tips = [8, 12, 16, 20]
-        finger_pips = [6, 10, 14, 18]
-        folded_count = 0
-        for tip, pip in zip(finger_tips, finger_pips):
-            if self.calculate_distance(lms[tip], wrist) < self.calculate_distance(lms[pip], wrist):
-                folded_count += 1
-        return folded_count >= 3
 
-    def update(self, frame, hands_data, spatial_bridge):
+        if self.calculate_distance(thumb_tip, index_tip) > 48:
+            return False
+
+        other_tips = [12, 16, 20]
+        other_pips = [10, 14, 18]
+        folded_count = 0
+        for tip, pip in zip(other_tips, other_pips):
+            if self.calculate_distance(lms[tip], wrist) < self.calculate_distance(lms[pip], wrist) * 1.12:
+                folded_count += 1
+
+        return folded_count >= 2
+
+    def update(self, frame, hands_data, layer_system, time_val, current_system_mode):
         current_time = time.time()
         active_action = None
 
+        if not hands_data:
+            return active_action
+
+        # 1. Cek K-FINGER HEART
         for hand in hands_data:
-            label = hand["label"]
             lms = hand["landmarks"]
-            thumb_tip = lms[4]
-            index_tip = lms[8]
+            if self.is_korean_finger_heart(lms):
+                heart_x = int((lms[4][0] + lms[8][0]) / 2)
+                heart_y = int(min(lms[4][1], lms[8][1]) - 36)
+                draw_korean_heart(frame, heart_x, heart_y, size=22, time_val=time_val)
+                active_action = "💖 K-FINGER HEART!"
 
-            dist_pinch = self.calculate_distance(thumb_tip, index_tip)
+        # 2. LOGIKA GESTUR MODE 1 (SPATIAL FILTER)
+        if current_system_mode == "SPATIAL_FILTER_MODE":
+            pinched_hands = []
 
-            # Cubit Jempol-Telunjuk
-            if dist_pinch < self.pinch_threshold:
-                mid_x = int((thumb_tip[0] + index_tip[0]) / 2)
-                mid_y = int((thumb_tip[1] + index_tip[1]) / 2)
+            for hand in hands_data:
+                lms = hand["landmarks"]
+                thumb_tip = lms[4]
+                index_tip = lms[8]
+                dist_pinch = self.calculate_distance(thumb_tip, index_tip)
 
-                if label == "Left":
-                    # TANGAN KIRI: TAMBAH LAYER
-                    cv2.line(frame, thumb_tip, index_tip, (0, 255, 200), 3, cv2.LINE_AA)
-                    cv2.circle(frame, (mid_x, mid_y), 8, (0, 255, 200), cv2.FILLED, cv2.LINE_AA)
-                    active_action = "LEFT HAND PINCH -> ADD LAYER (+1)"
+                if dist_pinch < self.pinch_threshold:
+                    pinched_hands.append(hand)
+                    # Gambar garis cubitan putih bersih
+                    cv2.line(frame, thumb_tip, index_tip, (255, 255, 255), 2, cv2.LINE_AA)
+                    mid_p = ((thumb_tip[0] + index_tip[0]) // 2, (thumb_tip[1] + index_tip[1]) // 2)
+                    cv2.circle(frame, mid_p, 5, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
 
-                    if (current_time - self.last_left_trigger) > self.cooldown_sec:
-                        new_layer_count = spatial_bridge.add_layer()
-                        print(f"[Tangan Kiri] Jumlah Layer: {new_layer_count}")
-                        self.last_left_trigger = current_time
+            # ATURAN 1: KEDUA TANGAN PINCH BERSAMAAN -> TAMBAH LAYER (+1)
+            if len(pinched_hands) >= 2:
+                if (current_time - self.last_both_trigger) > self.cooldown_sec:
+                    new_layer_count = layer_system.add_layer()
+                    print(f"✨ [Kedua Tangan Pinch] Tambah Jembatan Layer: {new_layer_count}")
+                    self.last_both_trigger = current_time
+                    self.last_single_trigger = current_time
+                active_action = f"DUA TANGAN PINCH: TAMBAH LAYER ({layer_system.num_layers}/5)"
 
-                else:
-                    # TANGAN KANAN: GANTI EFEK FILTER
-                    cv2.line(frame, thumb_tip, index_tip, (240, 50, 255), 3, cv2.LINE_AA)
-                    cv2.circle(frame, (mid_x, mid_y), 8, (240, 50, 255), cv2.FILLED, cv2.LINE_AA)
-                    active_action = "RIGHT HAND PINCH -> NEXT EFFECT"
-
-                    if (current_time - self.last_right_trigger) > self.cooldown_sec:
-                        new_effect = spatial_bridge.next_filter_effect()
-                        print(f"[Tangan Kanan] Ganti Efek Utama: {new_effect}")
-                        self.last_right_trigger = current_time
-
-            # Kepalan Tangan -> Reset ke 1 Layer & Normal
-            elif self.is_fist(lms):
-                active_action = f"FIST {label.upper()} -> RESET"
+            # ATURAN 2: HANYA SALAH SATU TANGAN (KANAN ATAU KIRI) PINCH -> GANTI EFEK
+            elif len(pinched_hands) == 1:
+                if (current_time - self.last_single_trigger) > self.cooldown_sec and (current_time - self.last_both_trigger) > 0.4:
+                    new_effect = layer_system.next_filter_effect()
+                    hand_side = pinched_hands[0]["label"]
+                    print(f"🎨 [Satu Tangan Pinch ({hand_side})] Ganti Efek Filter: {new_effect}")
+                    self.last_single_trigger = current_time
+                curr_filt = layer_system.filter_pool[layer_system.base_filter_idx]
+                active_action = f"SATU TANGAN PINCH: GANTI EFEK ({curr_filt})"
 
         return active_action
 
-def draw_hud(frame, fps, hands_count, num_layers, current_effect, active_action):
-    """Merender panel informasi HUD yang bersih dan informatif."""
-    overlay = frame.copy()
-    panel_w, panel_h = 680, 125
-    cv2.rectangle(overlay, (15, 15), (15 + panel_w, 15 + panel_h), (12, 14, 18), cv2.FILLED)
-    cv2.addWeighted(overlay, 0.78, frame, 0.22, 0, frame)
-
-    cv2.rectangle(frame, (15, 15), (15 + panel_w, 15 + panel_h), (0, 255, 200), 1, cv2.LINE_AA)
-
-    fps_color = (0, 255, 100) if fps >= 25 else (0, 165, 255)
-    cv2.putText(frame, f"FPS: {int(fps)}", (25, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.6, fps_color, 2, cv2.LINE_AA)
-    cv2.putText(frame, f"| HANDS: {hands_count}/2", (125, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1, cv2.LINE_AA)
-    cv2.putText(frame, f"| ACTIVE LAYERS: {num_layers} LAYER", (255, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv2.LINE_AA)
-    cv2.putText(frame, "| FULLSCREEN: [F]", (495, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1, cv2.LINE_AA)
-
-    cv2.putText(frame, f"CURRENT BASE FILTER: {current_effect}", (25, 74),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.68, (255, 100, 255), 2, cv2.LINE_AA)
-
-    # Petunjuk Kontrol Interaksi
-    if active_action:
-        cv2.putText(frame, f"ACTION: {active_action}", (25, 104),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 200), 2, cv2.LINE_AA)
-    else:
-        cv2.putText(frame, "Cubit Tangan Kiri = Tambah Layer (1-5) | Cubit Tangan Kanan = Ganti Efek", (25, 104),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.44, (160, 160, 170), 1, cv2.LINE_AA)
+def draw_hud(frame, fps):
+    """Menampilkan hanya penghitung FPS minimalis berwarna putih bersih di pojok kiri atas."""
+    cv2.putText(frame, f"FPS: {int(fps)}", (25, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
 
 def main():
     cap = open_camera()
@@ -473,21 +696,24 @@ def main():
     cv2.resizeWindow(WINDOW_NAME, 1280, 720)
 
     tracker = HandTracker(max_hands=2)
-    spatial_bridge = MultiLayerSpatialBridge()
-    gesture_ctrl = DualGestureController(pinch_threshold=35, cooldown_sec=0.6)
+    layer_system = FingerBridgedLayerSystem()
+    particle_system = DynamicMonoParticleSystem(num_particles=850, width=1280, height=720)
+    gesture_ctrl = DualGestureController(pinch_threshold=38, cooldown_sec=0.6)
     
+    system_modes = ["SPATIAL_FILTER_MODE", "DYNAMIC_PARTICLE_MODE"]
+    current_mode_idx = 0
+
     prev_time = 0
+    start_time = time.time()
     is_fullscreen = False
 
-    print("=" * 70)
-    print(" 🌟 DUAL-HAND MULTI-LAYER SPATIAL VISION - READY")
-    print("=" * 70)
-    print(" • Tangan Kiri (Cubit Jempol-Telunjuk)  : Tambah Jumlah Layer (1 s.d. 5 Layer)")
-    print(" • Tangan Kanan (Cubit Jempol-Telunjuk) : Ganti Efek Filter")
-    print(" • Angkat 2 Tangan                     : Membentuk Jembatan Layer Spasial")
-    print(" • Tombol 'f'                          : Toggle Fullscreen")
-    print(" • Tombol 'q'                          : Keluar")
-    print("=" * 70)
+    print("=" * 75)
+    print(" 🌌 DYNAMIC MONO-PARTICLE & SPATIAL VISION - READY")
+    print("=" * 75)
+    print(" • Tekan TAB atau 'm' : Ganti Mode (Spatial Filter <-> Dynamic Particles)")
+    print(" • Tombol 'f'         : Toggle Fullscreen")
+    print(" • Tombol 'q'         : Keluar")
+    print("=" * 75)
 
     while cap.isOpened():
         success, frame = cap.read()
@@ -495,31 +721,28 @@ def main():
             break
 
         frame = cv2.flip(frame, 1)
+        current_time_val = time.time() - start_time
+        active_mode = system_modes[current_mode_idx]
 
-        # 1. Pipeline Hand Tracking
+        # 1. Tracking Tangan
         frame, hands = tracker.process(frame)
 
-        # 2. Analisis Gestur Tangan Kiri vs Tangan Kanan
-        active_action = gesture_ctrl.update(frame, hands, spatial_bridge)
+        # 2. Analisis Gestur
+        active_action = gesture_ctrl.update(frame, hands, layer_system, current_time_val, active_mode)
 
-        # 3. Komposisi Multi-Layer Spasial Antar-Tangan
-        frame, active_layer_count = spatial_bridge.process(frame, hands)
+        # 3. Eksekusi Mode Aktif
+        if active_mode == "SPATIAL_FILTER_MODE":
+            frame, active_layers = layer_system.process(frame, hands)
+        else:
+            frame, particle_status = particle_system.update_and_render(frame, hands, current_time_val)
 
         # 4. Hitung FPS
         curr_time = time.time()
         fps = 1 / (curr_time - prev_time) if (curr_time - prev_time) > 0 else 0
         prev_time = curr_time
 
-        # 5. Render HUD Status
-        current_filter_name = spatial_bridge.filter_pool[spatial_bridge.base_filter_idx]
-        draw_hud(
-            frame=frame,
-            fps=fps,
-            hands_count=len(hands),
-            num_layers=spatial_bridge.num_layers,
-            current_effect=current_filter_name,
-            active_action=active_action
-        )
+        # 5. Render FPS Minimalis Putih Bersih
+        draw_hud(frame=frame, fps=fps)
 
         cv2.imshow(WINDOW_NAME, frame)
 
@@ -533,6 +756,9 @@ def main():
             else:
                 cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
                 cv2.resizeWindow(WINDOW_NAME, 1280, 720)
+        elif key == 9 or key == ord('m') or key == ord('p'): # TAB / 'm' / 'p'
+            current_mode_idx = (current_mode_idx + 1) % len(system_modes)
+            print(f"[Mode Switch] -> {system_modes[current_mode_idx]}")
 
     cap.release()
     cv2.destroyAllWindows()
