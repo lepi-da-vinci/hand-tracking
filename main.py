@@ -19,79 +19,36 @@ HAND_CONNECTIONS = [
 
 MODEL_PATH = "hand_landmarker.task"
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
-WINDOW_NAME = "Quantum Spatial Vision Engine Pro"
+WINDOW_NAME = "Dual-Hand Multi-Layer Spatial Vision"
 
 def ensure_model_exists():
+    """Mengunduh model hand_landmarker otomatis jika belum ada."""
     if not os.path.exists(MODEL_PATH):
         print("Mengunduh model MediaPipe Hand Landmarker...")
         urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
         print("Model berhasil diunduh.")
 
-def open_physical_camera(preferred_idx=0):
-    cap = cv2.VideoCapture(preferred_idx, cv2.CAP_DSHOW)
+def open_camera():
+    """Membuka webcam fisik menggunakan DirectShow."""
+    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
     if cap.isOpened():
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-        return cap, preferred_idx
-    cap = cv2.VideoCapture(0)
-    return cap, 0
-
-class LandmarkSmoother:
-    """
-    Exponential Moving Average (EMA) filter untuk menghilangkan jitter mikro pada koordinat tangan.
-    Membuat gerakan wireframe 3D dan poligon sangat halus dan sinematik.
-    """
-    def __init__(self, alpha=0.65):
-        self.alpha = alpha
-        self.prev_hands = {}
-
-    def smooth(self, hands_data):
-        smoothed_hands = []
-        current_labels = []
-
-        for hand in hands_data:
-            label = hand["label"]
-            current_labels.append(label)
-            raw_lms = np.array(hand["landmarks"], dtype=np.float32)
-
-            if label in self.prev_hands:
-                prev_lms = self.prev_hands[label]
-                # Formula EMA: P_smooth = alpha * P_raw + (1 - alpha) * P_prev
-                smoothed = self.alpha * raw_lms + (1.0 - self.alpha) * prev_lms
-            else:
-                smoothed = raw_lms
-
-            self.prev_hands[label] = smoothed
-
-            smoothed_list = []
-            for pt in smoothed:
-                smoothed_list.append((int(pt[0]), int(pt[1]), float(pt[2])))
-
-            smoothed_hands.append({
-                "label": label,
-                "landmarks": smoothed_list
-            })
-
-        # Bersihkan cache tangan yang hilang
-        for k in list(self.prev_hands.keys()):
-            if k not in current_labels:
-                del self.prev_hands[k]
-
-        return smoothed_hands
+        return cap
+    return cv2.VideoCapture(0)
 
 class HandTracker:
-    def __init__(self, max_hands=2, min_detection_con=0.6, min_tracking_con=0.5):
+    def __init__(self, max_hands=2):
         ensure_model_exists()
         base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
         options = vision.HandLandmarkerOptions(
             base_options=base_options,
             num_hands=max_hands,
-            min_hand_detection_confidence=min_detection_con,
-            min_hand_presence_confidence=min_tracking_con,
+            min_hand_detection_confidence=0.6,
+            min_hand_presence_confidence=0.5,
             running_mode=vision.RunningMode.IMAGE
         )
         self.detector = vision.HandLandmarker.create_from_options(options)
-        self.smoother = LandmarkSmoother(alpha=0.68)
 
     def process(self, frame):
         h, w, _ = frame.shape
@@ -102,56 +59,47 @@ class HandTracker:
         hands_data = []
         if results.hand_landmarks:
             for idx, hand_lms in enumerate(results.hand_landmarks):
+                # Deteksi label tangan (Left / Right)
                 hand_label = "Right" if idx == 0 else "Left"
                 if results.handedness and idx < len(results.handedness):
                     hand_label = results.handedness[idx][0].category_name
 
                 landmarks_px = []
                 for lm in hand_lms:
-                    px_x = int(lm.x * w)
-                    px_y = int(lm.y * h)
-                    landmarks_px.append((px_x, px_y, lm.z))
+                    landmarks_px.append((int(lm.x * w), int(lm.y * h)))
 
                 hands_data.append({
                     "label": hand_label,
                     "landmarks": landmarks_px
                 })
 
-        # Haluskan koordinat menggunakan EMA Filter
-        hands_data = self.smoother.smooth(hands_data)
+                # Warna skeleton: Hijau Cyan untuk Tangan Kiri, Magenta untuk Tangan Kanan
+                skel_color = (0, 255, 200) if hand_label == "Left" else (240, 50, 255)
 
-        # Gambar skeleton estetik
-        for hand in hands_data:
-            lms = hand["landmarks"]
-            label = hand["label"]
-            skel_color = (0, 255, 200) if label == "Left" else (240, 50, 255)
+                for start_idx, end_idx in HAND_CONNECTIONS:
+                    pt1 = landmarks_px[start_idx]
+                    pt2 = landmarks_px[end_idx]
+                    cv2.line(frame, pt1, pt2, skel_color, 2, cv2.LINE_AA)
 
-            for start_idx, end_idx in HAND_CONNECTIONS:
-                pt1 = (lms[start_idx][0], lms[start_idx][1])
-                pt2 = (lms[end_idx][0], lms[end_idx][1])
-                cv2.line(frame, pt1, pt2, skel_color, 2, cv2.LINE_AA)
-
-            for pt in lms:
-                cv2.circle(frame, (pt[0], pt[1]), 3, (0, 255, 255), cv2.FILLED, cv2.LINE_AA)
+                for pt in landmarks_px:
+                    cv2.circle(frame, pt, 3, (0, 255, 255), cv2.FILLED, cv2.LINE_AA)
 
         return frame, hands_data
 
-class UltraFastFilterEngine:
-    """
-    Kumpulan algoritma Computer Vision berkecepatan tinggi dengan operasi NumPy teroptimasi.
-    """
+class FilterEngine:
+    """Koleksi filter visual teroptimasi."""
     @staticmethod
     def apply_invert(frame):
         return cv2.bitwise_not(frame)
 
     @staticmethod
-    def apply_neon_matrix(frame):
+    def apply_neon_edge(frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         blurred = cv2.GaussianBlur(gray, (5, 5), 0)
         edges = cv2.Canny(blurred, 40, 120)
-        out = np.zeros_like(frame)
-        out[edges > 0] = [0, 255, 120]
-        return out
+        neon = np.zeros_like(frame)
+        neon[edges > 0] = [0, 255, 120]
+        return neon
 
     @staticmethod
     def apply_pixelate(frame, pixel_size=16):
@@ -160,12 +108,12 @@ class UltraFastFilterEngine:
         return cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
 
     @staticmethod
-    def apply_thermal_inferno(frame):
+    def apply_thermal(frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        return cv2.applyColorMap(gray, cv2.COLORMAP_INFERNO)
+        return cv2.applyColorMap(gray, cv2.COLORMAP_JET)
 
     @staticmethod
-    def apply_cartoon_ink(frame):
+    def apply_cartoon(frame):
         color = cv2.bilateralFilter(frame, d=7, sigmaColor=60, sigmaSpace=60)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         gray_blur = cv2.medianBlur(gray, 5)
@@ -174,253 +122,183 @@ class UltraFastFilterEngine:
         return cv2.bitwise_and(color, edges_3ch)
 
     @staticmethod
-    def apply_cyber_hologram(frame, time_val):
+    def apply_cyber_hologram(frame):
         h, w, _ = frame.shape
         holo = frame.copy().astype(np.float32)
         holo[:, :, 0] = np.clip(holo[:, :, 0] * 1.35, 0, 255)
         holo[:, :, 1] = np.clip(holo[:, :, 1] * 1.15, 0, 255)
         holo[:, :, 2] = np.clip(holo[:, :, 2] * 0.35, 0, 255)
-
-        y_coords = np.arange(h).reshape(-1, 1)
-        scanline = 0.82 + 0.18 * np.sin(y_coords * 0.45 + time_val * 6.0)
-        holo = holo * scanline[:, :, np.newaxis]
-        return np.clip(holo, 0, 255).astype(np.uint8)
+        return holo.astype(np.uint8)
 
     @staticmethod
-    def apply_rgb_chroma_glitch(frame, time_val):
-        shift = int(16 * math.sin(time_val * 11.0))
+    def apply_rgb_glitch(frame):
         b, g, r = cv2.split(frame)
-        r_shift = np.roll(r, shift, axis=1)
-        b_shift = np.roll(b, -shift, axis=1)
+        r_shift = np.roll(r, 14, axis=1)
+        b_shift = np.roll(b, -14, axis=1)
         return cv2.merge([b_shift, g, r_shift])
 
-    @staticmethod
-    def apply_night_vision(frame):
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
-        high_contrast = clahe.apply(gray)
-        nv = np.zeros_like(frame)
-        nv[:, :, 1] = high_contrast
-        nv[:, :, 0] = (high_contrast * 0.15).astype(np.uint8)
-        nv[:, :, 2] = (high_contrast * 0.05).astype(np.uint8)
-        return nv
-
-    @staticmethod
-    def apply_pencil_sketch(frame):
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        inv = 255 - gray
-        blur = cv2.GaussianBlur(inv, (21, 21), 0)
-        sketch = cv2.divide(gray, 255 - blur, scale=256)
-        return cv2.cvtColor(sketch, cv2.COLOR_GRAY2BGR)
-
-    @staticmethod
-    def apply_psychedelic_spectrum(frame, time_val):
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV).astype(np.float32)
-        shift = (time_val * 65.0) % 180.0
-        hsv[:, :, 0] = (hsv[:, :, 0] + shift) % 180.0
-        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.45, 0, 255)
-        return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-
-    @staticmethod
-    def apply_vortex_warp(frame, center_pt, time_val):
-        """Distorsi lubang cacing / Gravitational Vortex di ruang 2D."""
-        h, w, _ = frame.shape
-        cx, cy = center_pt
-        # Generate grid
-        y, x = np.indices((h, w), dtype=np.float32)
-        dx = x - cx
-        dy = y - cy
-        r = np.sqrt(dx*dx + dy*dy) + 1e-5
-        theta = np.arctan2(dy, dx)
-
-        # Swirl angle
-        strength = 120.0
-        swirl_radius = 240.0
-        mask_r = r < swirl_radius
-        theta[mask_r] += (1.0 - r[mask_r] / swirl_radius) * (strength / 20.0) * math.sin(time_val * 3.0)
-
-        map_x = cx + r * np.cos(theta)
-        map_y = cy + r * np.sin(theta)
-        return cv2.remap(frame, map_x, map_y, interpolation=cv2.INTER_LINEAR)
-
-    def apply_named_filter(self, frame, filter_name, time_val, center_pt=(640, 360)):
-        if filter_name == "NEON_MATRIX":
-            return self.apply_neon_matrix(frame)
-        elif filter_name == "HOLO_SCAN":
-            return self.apply_cyber_hologram(frame, time_val)
-        elif filter_name == "RGB_GLITCH":
-            return self.apply_rgb_chroma_glitch(frame, time_val)
-        elif filter_name == "PSYCHEDELIC":
-            return self.apply_psychedelic_spectrum(frame, time_val)
-        elif filter_name == "THERMAL_INFERNO":
-            return self.apply_thermal_inferno(frame)
-        elif filter_name == "PIXELATE":
-            return self.apply_pixelate(frame, pixel_size=16)
-        elif filter_name == "CARTOON_INK":
-            return self.apply_cartoon_ink(frame)
-        elif filter_name == "NIGHT_VISION":
-            return self.apply_night_vision(frame)
-        elif filter_name == "PENCIL_SKETCH":
-            return self.apply_pencil_sketch(frame)
-        elif filter_name == "VORTEX_WARP":
-            return self.apply_vortex_warp(frame, center_pt, time_val)
-        elif filter_name == "INVERT":
+    def get_filter_by_name(self, frame, name):
+        if name == "INVERT":
             return self.apply_invert(frame)
+        elif name == "NEON_EDGE":
+            return self.apply_neon_edge(frame)
+        elif name == "PIXELATE":
+            return self.apply_pixelate(frame, pixel_size=16)
+        elif name == "THERMAL":
+            return self.apply_thermal(frame)
+        elif name == "CARTOON":
+            return self.apply_cartoon(frame)
+        elif name == "HOLO":
+            return self.apply_cyber_hologram(frame)
+        elif name == "GLITCH":
+            return self.apply_rgb_glitch(frame)
         else:
             return frame
 
-class Floating3DGeometry:
-    def __init__(self):
-        self.geo_types = ["GYROSCOPE", "HYPERCUBE", "OCTA_CRYSTAL", "OFF"]
-        self.current_idx = 0
-
-        self.cube_vertices = np.array([
-            [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
-            [-1, -1,  1], [1, -1,  1], [1, 1,  1], [-1, 1,  1]
-        ], dtype=np.float32)
-
-        self.cube_edges = [
-            (0, 1), (1, 2), (2, 3), (3, 0),
-            (4, 5), (5, 6), (6, 7), (7, 4),
-            (0, 4), (1, 5), (2, 6), (3, 7)
-        ]
-
-        self.octa_vertices = np.array([
-            [ 0, -1.3,  0], [ 0,  1.3,  0],
-            [-1,    0, -1], [ 1,    0, -1],
-            [ 1,    0,  1], [-1,    0,  1]
-        ], dtype=np.float32)
-
-        self.octa_edges = [
-            (0, 2), (0, 3), (0, 4), (0, 5),
-            (1, 2), (1, 3), (1, 4), (1, 5),
-            (2, 3), (3, 4), (4, 5), (5, 2)
-        ]
-
-    def cycle(self):
-        self.current_idx = (self.current_idx + 1) % len(self.geo_types)
-        return self.geo_types[self.current_idx]
-
-    @staticmethod
-    def get_rotation_matrix(ax, ay, az):
-        rx = np.array([
-            [1, 0, 0],
-            [0, math.cos(ax), -math.sin(ax)],
-            [0, math.sin(ax),  math.cos(ax)]
-        ])
-        ry = np.array([
-            [math.cos(ay), 0, math.sin(ay)],
-            [0, 1, 0],
-            [-math.sin(ay), 0, math.cos(ay)]
-        ])
-        rz = np.array([
-            [math.cos(az), -math.sin(az), 0],
-            [math.sin(az),  math.cos(az), 0],
-            [0, 0, 1]
-        ])
-        return rz @ ry @ rx
-
-    def draw_wireframe(self, frame, vertices, edges, rot_mat, center_pt, scale, color, thickness=2):
-        rotated = (rot_mat @ vertices.T).T
-        projected_2d = []
-        d = 3.5
-
-        for v in rotated:
-            factor = scale / (1.0 + v[2] / d)
-            px = int(center_pt[0] + v[0] * factor)
-            py = int(center_pt[1] + v[1] * factor)
-            projected_2d.append((px, py))
-
-        for (i, j) in edges:
-            cv2.line(frame, projected_2d[i], projected_2d[j], color, thickness, cv2.LINE_AA)
-
-        for (px, py) in projected_2d:
-            cv2.circle(frame, (px, py), 3, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
-
-    def draw_gyroscope(self, frame, center_pt, base_scale, t):
-        num_rings = 3
-        colors = [(0, 255, 200), (0, 200, 255), (100, 255, 100)]
-        for r_idx in range(num_rings):
-            speed = (r_idx + 1) * 0.9
-            r_mat = self.get_rotation_matrix(t * speed, t * (speed * 0.7), t * (speed * 1.1))
-            ring_scale = base_scale * (0.85 - r_idx * 0.22)
-
-            segments = 28
-            ring_pts = []
-            for s in range(segments):
-                angle = (2 * math.pi * s) / segments
-                ring_pts.append([math.cos(angle), math.sin(angle), 0])
-            ring_pts = np.array(ring_pts, dtype=np.float32)
-
-            rotated = (r_mat @ ring_pts.T).T
-            proj_pts = []
-            for v in rotated:
-                factor = ring_scale / (1.0 + v[2] / 3.5)
-                px = int(center_pt[0] + v[0] * factor)
-                py = int(center_pt[1] + v[1] * factor)
-                proj_pts.append((px, py))
-
-            proj_pts_np = np.array(proj_pts, dtype=np.int32).reshape((-1, 1, 2))
-            cv2.polylines(frame, [proj_pts_np], isClosed=True, color=colors[r_idx], thickness=2, lineType=cv2.LINE_AA)
-
-            orbit_idx = int((t * speed * 6) % segments)
-            orb_pt = (proj_pts[orbit_idx][0], proj_pts[orbit_idx][1])
-            cv2.circle(frame, orb_pt, 4, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
-
-    def render(self, frame, center_pt, scale, time_val):
-        geo_mode = self.geo_types[self.current_idx]
-        if geo_mode == "OFF":
-            return
-
-        pulse = 0.5 + 0.5 * math.sin(time_val * 8.0)
-        core_radius = int(5 + pulse * 5)
-        cv2.circle(frame, center_pt, core_radius, (0, 255, 255), cv2.FILLED, cv2.LINE_AA)
-        cv2.circle(frame, center_pt, core_radius + 6, (0, 200, 255), 1, cv2.LINE_AA)
-
-        if geo_mode == "GYROSCOPE":
-            self.draw_gyroscope(frame, center_pt, scale, time_val)
-        elif geo_mode == "HYPERCUBE":
-            r_mat1 = self.get_rotation_matrix(time_val * 1.2, time_val * 0.9, time_val * 0.5)
-            self.draw_wireframe(frame, self.cube_vertices, self.cube_edges, r_mat1, center_pt, scale, (255, 50, 200), 2)
-            r_mat2 = self.get_rotation_matrix(-time_val * 1.4, -time_val * 1.0, time_val * 0.7)
-            self.draw_wireframe(frame, self.cube_vertices, self.cube_edges, r_mat2, center_pt, scale * 0.5, (255, 200, 0), 1)
-        elif geo_mode == "OCTA_CRYSTAL":
-            r_mat = self.get_rotation_matrix(time_val * 1.3, time_val * 1.0, 0)
-            self.draw_wireframe(frame, self.octa_vertices, self.octa_edges, r_mat, center_pt, scale, (0, 255, 255), 2)
-
-class QuantumSpatialVisionEngine:
+class MultiLayerSpatialBridge:
     """
-    Engine Utama Cerdas:
-    1. Mode 4-Point Homography Perspective Warp (4 Jari dari 2 Tangan)
-    2. Mode Multi-Sector Finger Prism (Kipas Multi-Layer)
-    3. Mode Quantum Gravitational Vortex (Pusaran Distorsi 3D)
+    Membagi area di antara tangan kiri dan tangan kanan menjadi beberapa Layer bertingkat (1 - 5 Layer).
+    - Tangan Kiri: Menambah jumlah layer (1 -> 2 -> 3 -> 4 -> 5 -> 1)
+    - Tangan Kanan: Mengganti tema efek filter
     """
     def __init__(self):
-        self.filter_engine = UltraFastFilterEngine()
-        self.floating_geo = Floating3DGeometry()
-        self.wireframe_enabled = True
+        self.filter_engine = FilterEngine()
+        self.num_layers = 2 # Default 2 layer
+        self.base_filter_idx = 0
+        
+        # Daftar Efek Filter yang Tersedia
+        self.filter_pool = [
+            "INVERT",
+            "NEON_EDGE",
+            "PIXELATE",
+            "THERMAL",
+            "CARTOON",
+            "HOLO",
+            "GLITCH"
+        ]
 
-        self.portal_modes = ["HOMOGRAPHY_4POINT_HUD", "MULTI_SECTOR_FAN", "GRAVITATIONAL_VORTEX"]
-        self.current_portal_mode_idx = 0
+        # Warna Garis Pembatas Tiap Layer
+        self.layer_border_colors = [
+            (0, 255, 255),  # Kuning Neon
+            (0, 255, 120),  # Hijau Emerald
+            (255, 0, 255),  # Magenta
+            (0, 180, 255),  # Oranye
+            (255, 220, 0)   # Cyan
+        ]
 
-        # Koleksi Tema Sektor Tangan
-        self.left_filters = ["NEON_MATRIX", "HOLO_SCAN", "RGB_GLITCH", "PSYCHEDELIC"]
-        self.right_filters = ["THERMAL_INFERNO", "PIXELATE", "CARTOON_INK", "NIGHT_VISION"]
+    def add_layer(self):
+        """Tangan Kiri Interaksi: Menambah jumlah layer."""
+        self.num_layers = (self.num_layers % 5) + 1
+        return self.num_layers
 
-    def cycle_portal_mode(self):
-        self.current_portal_mode_idx = (self.current_portal_mode_idx + 1) % len(self.portal_modes)
-        return self.portal_modes[self.current_portal_mode_idx]
+    def next_filter_effect(self):
+        """Tangan Kanan Interaksi: Mengganti tema filter."""
+        self.base_filter_idx = (self.base_filter_idx + 1) % len(self.filter_pool)
+        return self.filter_pool[self.base_filter_idx]
 
-    @staticmethod
-    def calculate_distance(pt1, pt2):
-        return math.hypot(pt2[0] - pt1[0], pt2[1] - pt1[1])
-
-    def render_homography_4point_quad(self, frame, clean_frame, hands_data, time_val):
+    def render_single_hand(self, original_frame, hand_data):
         """
-        4 Jari dari 2 Tangan (Thumb L, Index L, Index R, Thumb R) membentuk Layar Perspektif 3D Homografi!
+        Mode 1 Tangan: Membentuk poligon spasial dari:
+        - Pergelangan/Telapak Tangan [0]
+        - Ujung Ibu Jari [4]
+        - Ujung Telunjuk [8]
+        - Ujung Kelingking [20]
         """
-        h, w, _ = frame.shape
-        # Pastikan ada 2 tangan
+        h, w, _ = original_frame.shape
+        lms = hand_data["landmarks"]
+
+        p_wrist = np.array(lms[0], dtype=np.float32)
+        p_thumb = np.array(lms[4], dtype=np.float32)
+        p_index = np.array(lms[8], dtype=np.float32)
+        p_pinky = np.array(lms[20], dtype=np.float32)
+
+        # 4 Simpul Utama 1 Tangan
+        raw_pts = np.array([p_wrist, p_thumb, p_index, p_pinky], dtype=np.int32)
+        hull = cv2.convexHull(raw_pts)
+
+        n = self.num_layers
+        composed_frame = original_frame.copy()
+
+        if n == 1:
+            # 1 Layer: Isi penuh poligon tangan tunggal
+            mask = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillPoly(mask, [hull], 255)
+
+            filt_name = self.filter_pool[self.base_filter_idx]
+            filtered_canvas = self.filter_engine.get_filter_by_name(original_frame, filt_name)
+
+            mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            composed_frame = np.where(mask_3ch == 255, filtered_canvas, composed_frame)
+
+            # Garis Luar Poligon Neon
+            cv2.polylines(composed_frame, [hull], isClosed=True, color=(0, 255, 255), thickness=2, lineType=cv2.LINE_AA)
+            for pt in hull:
+                cv2.circle(composed_frame, (pt[0][0], pt[0][1]), 6, (0, 255, 200), cv2.FILLED, cv2.LINE_AA)
+                cv2.circle(composed_frame, (pt[0][0], pt[0][1]), 10, (0, 200, 255), 1, cv2.LINE_AA)
+
+            # Label Filter
+            cx = int(np.mean(hull[:, 0, 0]))
+            cy = int(np.mean(hull[:, 0, 1]))
+            cv2.putText(composed_frame, f"1-HAND: {filt_name}", (cx - 50, cy),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2, cv2.LINE_AA)
+
+        else:
+            # Multi-Layer (2-5 Layer) di dalam 1 Tangan (Interpolasi Sisi Jempol-Telunjuk ke Sisi Telapak-Kelingking)
+            edge_left_top, edge_left_bot = p_thumb, p_wrist
+            edge_right_top, edge_right_bot = p_index, p_pinky
+
+            for k in range(n):
+                t_start = (1.0 - (k / n)) * edge_left_top + (k / n) * edge_right_top
+                t_end   = (1.0 - ((k + 1) / n)) * edge_left_top + ((k + 1) / n) * edge_right_top
+
+                b_start = (1.0 - (k / n)) * edge_left_bot + (k / n) * edge_right_bot
+                b_end   = (1.0 - ((k + 1) / n)) * edge_left_bot + ((k + 1) / n) * edge_right_bot
+
+                layer_quad = np.array([
+                    [int(t_start[0]), int(t_start[1])],
+                    [int(t_end[0]), int(t_end[1])],
+                    [int(b_end[0]), int(b_end[1])],
+                    [int(b_start[0]), int(b_start[1])]
+                ], dtype=np.int32)
+
+                mask = np.zeros((h, w), dtype=np.uint8)
+                cv2.fillPoly(mask, [layer_quad], 255)
+
+                filt_idx = (self.base_filter_idx + k) % len(self.filter_pool)
+                filt_name = self.filter_pool[filt_idx]
+                filtered_canvas = self.filter_engine.get_filter_by_name(original_frame, filt_name)
+
+                mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+                composed_frame = np.where(mask_3ch == 255, filtered_canvas, composed_frame)
+
+                border_col = self.layer_border_colors[k % len(self.layer_border_colors)]
+                cv2.polylines(composed_frame, [layer_quad], isClosed=True, color=border_col, thickness=2, lineType=cv2.LINE_AA)
+
+            # Garis Luar Poligon Induk
+            cv2.polylines(composed_frame, [hull], isClosed=True, color=(0, 255, 255), thickness=2, lineType=cv2.LINE_AA)
+
+        # Tandai 4 titik simpul pembentuk
+        node_labels = ["Wrist", "Thumb", "Index", "Pinky"]
+        for p_v, lbl in zip([p_wrist, p_thumb, p_index, p_pinky], node_labels):
+            vx, vy = int(p_v[0]), int(p_v[1])
+            cv2.circle(composed_frame, (vx, vy), 6, (0, 255, 200), cv2.FILLED, cv2.LINE_AA)
+            cv2.circle(composed_frame, (vx, vy), 10, (0, 200, 255), 1, cv2.LINE_AA)
+            cv2.putText(composed_frame, lbl, (vx + 8, vy - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
+
+        return composed_frame, n
+
+    def process(self, original_frame, hands_data):
+        h, w, _ = original_frame.shape
+
+        if not hands_data:
+            return original_frame, 0
+
+        # JIKA 1 TANGAN: MODE POLIGON TELAPAK-JEMPOL-TELUNJUK-KELINGKING
+        if len(hands_data) == 1:
+            return self.render_single_hand(original_frame, hands_data[0])
+
+        # JIKA 2 TANGAN: MODE JEMBATAN MULTI-LAYER KIRI KE KANAN
         hand_left = None
         hand_right = None
         for h_d in hands_data:
@@ -430,162 +308,96 @@ class QuantumSpatialVisionEngine:
                 hand_right = h_d
 
         if not hand_left or not hand_right:
-            return frame, "Need 2 Hands for 4-Point Homography Quad"
+            hand_left = hands_data[0]
+            hand_right = hands_data[1]
 
-        l_thumb = hand_left["landmarks"][4]
-        l_index = hand_left["landmarks"][8]
-        r_index = hand_right["landmarks"][8]
-        r_thumb = hand_right["landmarks"][4]
+        l_lms = hand_left["landmarks"]
+        r_lms = hand_right["landmarks"]
 
-        # 4 Titik Sudut Quad Spasial
-        src_quad = np.float32([
-            [l_thumb[0], l_thumb[1]],
-            [l_index[0], l_index[1]],
-            [r_index[0], r_index[1]],
-            [r_thumb[0], r_thumb[1]]
-        ])
+        # Titik Sudut Utama Tangan Kiri (Telunjuk [8], Ibu Jari [4], Pergelangan [0])
+        l_top = np.array(l_lms[8], dtype=np.float32)
+        l_bot = np.array(l_lms[4], dtype=np.float32)
 
-        # Hitung ukuran bounding box quad
-        quad_pts_int = np.array(src_quad, dtype=np.int32)
-        quad_hull = cv2.convexHull(quad_pts_int)
+        # Titik Sudut Utama Tangan Kanan (Telunjuk [8], Ibu Jari [4], Pergelangan [0])
+        r_top = np.array(r_lms[8], dtype=np.float32)
+        r_bot = np.array(r_lms[4], dtype=np.float32)
 
-        # 1. Terapkan Filter Pilihan (Hologram / Glitch / Neon)
-        filtered_canvas = self.filter_engine.apply_named_filter(clean_frame, "HOLO_SCAN", time_val)
+        n = self.num_layers
+        composed_frame = original_frame.copy()
 
-        # 2. Warp Perspektif ke dalam Quad
-        dst_rect = np.float32([[0, h], [0, 0], [w, 0], [w, h]])
-        homography_matrix = cv2.getPerspectiveTransform(dst_rect, src_quad)
-        warped_screen = cv2.warpPerspective(filtered_canvas, homography_matrix, (w, h))
+        # Render n layer bertingkat dari Tangan Kiri ke Tangan Kanan
+        for k in range(n):
+            # Interpolasi garis batas atas dan bawah untuk Layer k
+            t_start = (1.0 - (k / n)) * l_top + (k / n) * r_top
+            t_end   = (1.0 - ((k + 1) / n)) * l_top + ((k + 1) / n) * r_top
 
-        # 3. Masking Spasial Quad
-        mask = np.zeros((h, w), dtype=np.uint8)
-        cv2.fillPoly(mask, [quad_hull], 255)
-        mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            b_start = (1.0 - (k / n)) * l_bot + (k / n) * r_bot
+            b_end   = (1.0 - ((k + 1) / n)) * l_bot + ((k + 1) / n) * r_bot
 
-        frame[:] = np.where(mask_3ch == 255, warped_screen, frame)
+            # Poligon Quad untuk Layer k
+            layer_quad = np.array([
+                [int(t_start[0]), int(t_start[1])],
+                [int(t_end[0]), int(t_end[1])],
+                [int(b_end[0]), int(b_end[1])],
+                [int(b_start[0]), int(b_start[1])]
+            ], dtype=np.int32)
 
-        # 4. Wireframe Neon Futuristik & Crosshair
-        cv2.polylines(frame, [quad_pts_int], isClosed=True, color=(0, 255, 255), thickness=2, lineType=cv2.LINE_AA)
+            # Buat mask untuk Layer k
+            mask = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillPoly(mask, [layer_quad], 255)
 
-        # Titik 4 Jari dengan Label Khusus
-        labels = ["L-Thumb", "L-Index", "R-Index", "R-Thumb"]
-        for pt, lbl in zip(src_quad, labels):
-            px, py = int(pt[0]), int(pt[1])
-            cv2.circle(frame, (px, py), 6, (0, 255, 200), cv2.FILLED, cv2.LINE_AA)
-            cv2.circle(frame, (px, py), 10, (0, 200, 255), 1, cv2.LINE_AA)
-            cv2.putText(frame, lbl, (px - 20, py - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
+            # Pilih filter untuk layer ini
+            filt_idx = (self.base_filter_idx + k) % len(self.filter_pool)
+            filt_name = self.filter_pool[filt_idx]
 
-        # 5. Objek 3D Melayang di Pusat Quad
-        center_x = int(np.mean(src_quad[:, 0]))
-        center_y = int(np.mean(src_quad[:, 1]))
-        span_dist = self.calculate_distance((l_index[0], l_index[1]), (r_index[0], r_index[1]))
-        self.floating_geo.render(frame, (center_x, center_y), np.clip(span_dist * 0.25, 40, 130), time_val)
+            # Hasilkan frame filter
+            filtered_canvas = self.filter_engine.get_filter_by_name(original_frame, filt_name)
 
-        return frame, "4-POINT HOMOGRAPHY PERSPECTIVE QUAD [ACTIVE]"
+            # Komposisikan ke frame
+            mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            composed_frame = np.where(mask_3ch == 255, filtered_canvas, composed_frame)
 
-    def render_multi_sector_fan(self, frame, clean_frame, hands_data, time_val):
-        """Mode Kipas Multi-Sektor di sela-sela jari tangan."""
-        h, w, _ = frame.shape
-        for hand in hands_data:
-            label = hand["label"]
-            lms = hand["landmarks"]
-            thumb_tip = lms[4]
-            wrist = lms[0]
-            finger_tips = [lms[8], lms[12], lms[16], lms[20]]
-            palette = self.left_filters if label == "Left" else self.right_filters
+            # Gambar Garis Pembatas Layer
+            border_col = self.layer_border_colors[k % len(self.layer_border_colors)]
+            cv2.polylines(composed_frame, [layer_quad], isClosed=True, color=border_col, thickness=2, lineType=cv2.LINE_AA)
 
-            sectors = [
-                ([thumb_tip, finger_tips[0], lms[5], wrist], palette[0], (0, 255, 180)),
-                ([thumb_tip, finger_tips[0], finger_tips[1]], palette[1], (0, 255, 255)),
-                ([thumb_tip, finger_tips[1], finger_tips[2]], palette[2], (255, 100, 200)),
-                ([thumb_tip, finger_tips[2], finger_tips[3]], palette[3], (255, 220, 0))
-            ]
+            # Label Nama Layer & Filter di Tengah Layer
+            mid_x = int((t_start[0] + t_end[0] + b_start[0] + b_end[0]) / 4)
+            mid_y = int((t_start[1] + t_end[1] + b_start[1] + b_end[1]) / 4)
+            cv2.putText(composed_frame, f"L{k+1}: {filt_name}", (mid_x - 45, mid_y),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
 
-            for pts, filt_name, border_col in sectors:
-                pts_np = np.array([[p[0], p[1]] for p in pts], dtype=np.int32)
-                mask = np.zeros((h, w), dtype=np.uint8)
-                cv2.fillPoly(mask, [pts_np], 255)
+        return composed_frame, n
 
-                filtered_img = self.filter_engine.apply_named_filter(clean_frame, filt_name, time_val)
-                mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
-                frame[:] = np.where(mask_3ch == 255, filtered_img, frame)
-
-                if self.wireframe_enabled:
-                    cv2.polylines(frame, [pts_np], isClosed=True, color=border_col, thickness=2, lineType=cv2.LINE_AA)
-
-        # Jika 2 tangan: Munculkan 3D Floating Geometry di tengah kedua tangan
-        if len(hands_data) >= 2:
-            c1 = (hands_data[0]["landmarks"][9][0], hands_data[0]["landmarks"][9][1])
-            c2 = (hands_data[1]["landmarks"][9][0], hands_data[1]["landmarks"][9][1])
-            mid_pt = (int((c1[0] + c2[0]) / 2), int((c1[1] + c2[1]) / 2))
-            dist = self.calculate_distance(c1, c2)
-            cv2.line(frame, c1, c2, (0, 255, 255), 2, cv2.LINE_AA)
-            self.floating_geo.render(frame, mid_pt, np.clip(dist * 0.22, 35, 120), time_val)
-
-        return frame, "MULTI-SECTOR FINGER PRISM FAN [ACTIVE]"
-
-    def render_gravitational_vortex(self, frame, clean_frame, hands_data, time_val):
-        """Mode Pusaran Lubang Cacing / Gravitational Vortex Spasial."""
-        h, w, _ = frame.shape
-        if len(hands_data) >= 2:
-            c1 = (hands_data[0]["landmarks"][9][0], hands_data[0]["landmarks"][9][1])
-            c2 = (hands_data[1]["landmarks"][9][0], hands_data[1]["landmarks"][9][1])
-            vortex_center = (int((c1[0] + c2[0]) / 2), int((c1[1] + c2[1]) / 2))
-            vortex_dist = self.calculate_distance(c1, c2)
-        elif len(hands_data) == 1:
-            lms = hands_data[0]["landmarks"]
-            vortex_center = (lms[9][0], lms[9][1])
-            vortex_dist = 180
-        else:
-            return frame, "Standby"
-
-        # Terapkan filter Vortex Warp
-        warped = self.filter_engine.apply_vortex_warp(clean_frame, vortex_center, time_val)
-        
-        # Masking lingkaran event horizon
-        mask = np.zeros((h, w), dtype=np.uint8)
-        radius = int(np.clip(vortex_dist * 0.65, 50, 280))
-        cv2.circle(mask, vortex_center, radius, 255, cv2.FILLED)
-
-        mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
-        frame[:] = np.where(mask_3ch == 255, warped, frame)
-
-        # Cincin energi berputar di sekeliling lubang hitam
-        cv2.circle(frame, vortex_center, radius, (0, 255, 255), 2, cv2.LINE_AA)
-        cv2.circle(frame, vortex_center, radius + 10, (255, 0, 255), 1, cv2.LINE_AA)
-        self.floating_geo.render(frame, vortex_center, np.clip(radius * 0.45, 30, 100), time_val)
-
-        return frame, "QUANTUM GRAVITATIONAL VORTEX [ACTIVE]"
-
-    def process(self, original_frame, hands_data, time_val):
-        if not hands_data:
-            return original_frame, "STANDBY (Angkat Tangan ke Kamera)"
-
-        clean_frame = original_frame.copy()
-        portal_mode = self.portal_modes[self.current_portal_mode_idx]
-
-        if portal_mode == "HOMOGRAPHY_4POINT_HUD" and len(hands_data) >= 2:
-            return self.render_homography_4point_quad(original_frame, clean_frame, hands_data, time_val)
-        elif portal_mode == "GRAVITATIONAL_VORTEX":
-            return self.render_gravitational_vortex(original_frame, clean_frame, hands_data, time_val)
-        else:
-            return self.render_multi_sector_fan(original_frame, clean_frame, hands_data, time_val)
-
-class MultiGestureAIController:
+class DualGestureController:
+    """
+    Mendeteksi peran interaksi terpisah:
+    - Tangan Kiri: Cubit Jempol-Telunjuk -> Tambah Layer (+1)
+    - Tangan Kanan: Cubit Jempol-Telunjuk -> Ganti Efek Filter
+    """
     def __init__(self, pinch_threshold=35, cooldown_sec=0.6):
         self.pinch_threshold = pinch_threshold
         self.cooldown_sec = cooldown_sec
-        self.last_trigger_time = 0
+        self.last_left_trigger = 0
+        self.last_right_trigger = 0
 
     @staticmethod
     def calculate_distance(pt1, pt2):
         return math.hypot(pt2[0] - pt1[0], pt2[1] - pt1[1])
 
-    def update(self, frame, hands_data, spatial_engine):
-        current_time = time.time()
-        gesture_detected = None
+    def is_fist(self, lms):
+        wrist = lms[0]
+        finger_tips = [8, 12, 16, 20]
+        finger_pips = [6, 10, 14, 18]
+        folded_count = 0
+        for tip, pip in zip(finger_tips, finger_pips):
+            if self.calculate_distance(lms[tip], wrist) < self.calculate_distance(lms[pip], wrist):
+                folded_count += 1
+        return folded_count >= 3
 
-        pinched_hands = []
+    def update(self, frame, hands_data, spatial_bridge):
+        current_time = time.time()
+        active_action = None
 
         for hand in hands_data:
             label = hand["label"]
@@ -593,96 +405,89 @@ class MultiGestureAIController:
             thumb_tip = lms[4]
             index_tip = lms[8]
 
-            dist = self.calculate_distance(thumb_tip, index_tip)
-            if dist < self.pinch_threshold:
-                pinched_hands.append(label)
+            dist_pinch = self.calculate_distance(thumb_tip, index_tip)
+
+            # Cubit Jempol-Telunjuk
+            if dist_pinch < self.pinch_threshold:
                 mid_x = int((thumb_tip[0] + index_tip[0]) / 2)
                 mid_y = int((thumb_tip[1] + index_tip[1]) / 2)
-                p_color = (0, 255, 200) if label == "Left" else (255, 100, 255)
-                cv2.circle(frame, (mid_x, mid_y), 8, p_color, cv2.FILLED, cv2.LINE_AA)
 
-        # 1. Dual Pinch (Kedua tangan mencubit bersamaan) -> TOGGLE PORTAL MODE!
-        if len(pinched_hands) >= 2:
-            gesture_detected = "DUAL PINCH -> SWITCH PORTAL MODE"
-            if (current_time - self.last_trigger_time) > self.cooldown_sec:
-                new_mode = spatial_engine.cycle_portal_mode()
-                print(f"[AI Gesture] Switch Portal Mode: {new_mode}")
-                self.last_trigger_time = current_time
+                if label == "Left":
+                    # TANGAN KIRI: TAMBAH LAYER
+                    cv2.line(frame, thumb_tip, index_tip, (0, 255, 200), 3, cv2.LINE_AA)
+                    cv2.circle(frame, (mid_x, mid_y), 8, (0, 255, 200), cv2.FILLED, cv2.LINE_AA)
+                    active_action = "LEFT HAND PINCH -> ADD LAYER (+1)"
 
-        # 2. Single Pinch (Kiri / Kanan) -> Rotasi Filter Sektor Masing-Masing
-        elif len(pinched_hands) == 1:
-            lbl = pinched_hands[0]
-            gesture_detected = f"PINCH {lbl.upper()} HAND"
-            if (current_time - self.last_trigger_time) > self.cooldown_sec:
-                if lbl == "Left":
-                    spatial_engine.left_filters.append(spatial_engine.left_filters.pop(0))
+                    if (current_time - self.last_left_trigger) > self.cooldown_sec:
+                        new_layer_count = spatial_bridge.add_layer()
+                        print(f"[Tangan Kiri] Jumlah Layer: {new_layer_count}")
+                        self.last_left_trigger = current_time
+
                 else:
-                    spatial_engine.right_filters.append(spatial_engine.right_filters.pop(0))
-                self.last_trigger_time = current_time
+                    # TANGAN KANAN: GANTI EFEK FILTER
+                    cv2.line(frame, thumb_tip, index_tip, (240, 50, 255), 3, cv2.LINE_AA)
+                    cv2.circle(frame, (mid_x, mid_y), 8, (240, 50, 255), cv2.FILLED, cv2.LINE_AA)
+                    active_action = "RIGHT HAND PINCH -> NEXT EFFECT"
 
-        return gesture_detected
+                    if (current_time - self.last_right_trigger) > self.cooldown_sec:
+                        new_effect = spatial_bridge.next_filter_effect()
+                        print(f"[Tangan Kanan] Ganti Efek Utama: {new_effect}")
+                        self.last_right_trigger = current_time
 
-def draw_hud(frame, fps, hands_data, active_gesture, status_str, portal_mode_name, geo_name, is_fullscreen, wireframe_on):
+            # Kepalan Tangan -> Reset ke 1 Layer & Normal
+            elif self.is_fist(lms):
+                active_action = f"FIST {label.upper()} -> RESET"
+
+        return active_action
+
+def draw_hud(frame, fps, hands_count, num_layers, current_effect, active_action):
+    """Merender panel informasi HUD yang bersih dan informatif."""
     overlay = frame.copy()
-    panel_w, panel_h = 760, 155
-    cv2.rectangle(overlay, (15, 15), (15 + panel_w, 15 + panel_h), (10, 12, 16), cv2.FILLED)
-    cv2.addWeighted(overlay, 0.8, frame, 0.2, 0, frame)
+    panel_w, panel_h = 680, 125
+    cv2.rectangle(overlay, (15, 15), (15 + panel_w, 15 + panel_h), (12, 14, 18), cv2.FILLED)
+    cv2.addWeighted(overlay, 0.78, frame, 0.22, 0, frame)
 
     cv2.rectangle(frame, (15, 15), (15 + panel_w, 15 + panel_h), (0, 255, 200), 1, cv2.LINE_AA)
-    corner_len = 12
-    cv2.line(frame, (15, 15), (15 + corner_len, 15), (0, 255, 255), 3, cv2.LINE_AA)
-    cv2.line(frame, (15, 15), (15, 15 + corner_len), (0, 255, 255), 3, cv2.LINE_AA)
 
     fps_color = (0, 255, 100) if fps >= 25 else (0, 165, 255)
     cv2.putText(frame, f"FPS: {int(fps)}", (25, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.6, fps_color, 2, cv2.LINE_AA)
-    cv2.putText(frame, f"| HANDS: {len(hands_data)}/2", (125, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1, cv2.LINE_AA)
-    cv2.putText(frame, f"| 3D GEO: {geo_name} [G]", (250, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 120, 255), 1, cv2.LINE_AA)
-    cv2.putText(frame, f"| FULLSCREEN: [F]", (520, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1, cv2.LINE_AA)
+    cv2.putText(frame, f"| HANDS: {hands_count}/2", (125, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1, cv2.LINE_AA)
+    cv2.putText(frame, f"| ACTIVE LAYERS: {num_layers} LAYER", (255, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(frame, "| FULLSCREEN: [F]", (495, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1, cv2.LINE_AA)
 
-    # Portal Mode Status
-    cv2.putText(frame, f"ACTIVE PORTAL MODE: {portal_mode_name} [M to Cycle]", (25, 74),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(frame, f"CURRENT BASE FILTER: {current_effect}", (25, 74),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.68, (255, 100, 255), 2, cv2.LINE_AA)
 
-    # Telemetry Status Line
-    cv2.putText(frame, f"STATUS: {status_str}", (25, 104),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 150), 1, cv2.LINE_AA)
-
-    # Gesture & Controls Tips
-    if active_gesture:
-        cv2.putText(frame, f"GESTURE: {active_gesture}", (25, 134),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 150, 255), 2, cv2.LINE_AA)
+    # Petunjuk Kontrol Interaksi
+    if active_action:
+        cv2.putText(frame, f"ACTION: {active_action}", (25, 104),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 200), 2, cv2.LINE_AA)
     else:
-        cv2.putText(frame, "TIPS: Dual Pinch / Tekan 'm' = Ganti Mode Portal | Cubit 1 Tangan = Ganti Filter", (25, 134),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.44, (150, 150, 160), 1, cv2.LINE_AA)
+        cv2.putText(frame, "Cubit Tangan Kiri = Tambah Layer (1-5) | Cubit Tangan Kanan = Ganti Efek", (25, 104),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.44, (160, 160, 170), 1, cv2.LINE_AA)
 
 def main():
-    cam_idx = 0
-    cap, cam_idx = open_physical_camera(cam_idx)
+    cap = open_camera()
 
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(WINDOW_NAME, 1280, 720)
 
     tracker = HandTracker(max_hands=2)
-    ai_gestures = MultiGestureAIController(pinch_threshold=35, cooldown_sec=0.65)
-    quantum_engine = QuantumSpatialVisionEngine()
+    spatial_bridge = MultiLayerSpatialBridge()
+    gesture_ctrl = DualGestureController(pinch_threshold=35, cooldown_sec=0.6)
     
     prev_time = 0
-    start_time = time.time()
     is_fullscreen = False
 
-    print("=" * 75)
-    print(" 🌌 QUANTUM SPATIAL VISION ENGINE PRO - ULTIMATE EDITION")
-    print("=" * 75)
-    print(" • MODE 1: 4-Point Homography Perspective Quad (4 Jari dari 2 Tangan)")
-    print(" • MODE 2: Multi-Sector Finger Fan (Kipas Filter Antar-Jari)")
-    print(" • MODE 3: Gravitational Vortex (Pusaran Lubang Cacing 3D)")
-    print(" • Dual Pinch / Tombol 'm' : Ganti Mode Portal")
-    print(" • Cubit Jempol-Telunjuk   : Ganti Filter Sektor Tangan Tersebut")
-    print(" • Tombol 'g'              : Ganti Objek 3D (Gyroscope/Hypercube/Crystal/OFF)")
-    print(" • Tombol 'w'              : Toggle Wireframe 3D (ON/OFF)")
-    print(" • Tombol 'f'              : Toggle Fullscreen")
-    print(" • Tombol 'q'              : Keluar")
-    print("=" * 75)
+    print("=" * 70)
+    print(" 🌟 DUAL-HAND MULTI-LAYER SPATIAL VISION - READY")
+    print("=" * 70)
+    print(" • Tangan Kiri (Cubit Jempol-Telunjuk)  : Tambah Jumlah Layer (1 s.d. 5 Layer)")
+    print(" • Tangan Kanan (Cubit Jempol-Telunjuk) : Ganti Efek Filter")
+    print(" • Angkat 2 Tangan                     : Membentuk Jembatan Layer Spasial")
+    print(" • Tombol 'f'                          : Toggle Fullscreen")
+    print(" • Tombol 'q'                          : Keluar")
+    print("=" * 70)
 
     while cap.isOpened():
         success, frame = cap.read()
@@ -690,36 +495,30 @@ def main():
             break
 
         frame = cv2.flip(frame, 1)
-        current_time_val = time.time() - start_time
 
-        # 1. Pipeline Hand Tracking dengan EMA Smoothing Anti-Jitter
+        # 1. Pipeline Hand Tracking
         frame, hands = tracker.process(frame)
 
-        # 2. Analisis AI Multi-Gestur
-        active_gesture = ai_gestures.update(frame, hands, quantum_engine)
+        # 2. Analisis Gestur Tangan Kiri vs Tangan Kanan
+        active_action = gesture_ctrl.update(frame, hands, spatial_bridge)
 
-        # 3. Komposisi Engine Spasial
-        frame, status_str = quantum_engine.process(frame, hands, current_time_val)
+        # 3. Komposisi Multi-Layer Spasial Antar-Tangan
+        frame, active_layer_count = spatial_bridge.process(frame, hands)
 
         # 4. Hitung FPS
         curr_time = time.time()
         fps = 1 / (curr_time - prev_time) if (curr_time - prev_time) > 0 else 0
         prev_time = curr_time
 
-        # 5. Render HUD Glassmorphism
-        current_portal_name = quantum_engine.portal_modes[quantum_engine.current_portal_mode_idx]
-        current_geo_name = quantum_engine.floating_geo.geo_types[quantum_engine.floating_geo.current_idx]
-
+        # 5. Render HUD Status
+        current_filter_name = spatial_bridge.filter_pool[spatial_bridge.base_filter_idx]
         draw_hud(
             frame=frame,
             fps=fps,
-            hands_data=hands,
-            active_gesture=active_gesture,
-            status_str=status_str,
-            portal_mode_name=current_portal_name,
-            geo_name=current_geo_name,
-            is_fullscreen=is_fullscreen,
-            wireframe_on=quantum_engine.wireframe_enabled
+            hands_count=len(hands),
+            num_layers=spatial_bridge.num_layers,
+            current_effect=current_filter_name,
+            active_action=active_action
         )
 
         cv2.imshow(WINDOW_NAME, frame)
@@ -734,14 +533,6 @@ def main():
             else:
                 cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
                 cv2.resizeWindow(WINDOW_NAME, 1280, 720)
-        elif key == ord('w'):
-            quantum_engine.wireframe_enabled = not quantum_engine.wireframe_enabled
-        elif key == ord('m'):
-            new_mode = quantum_engine.cycle_portal_mode()
-            print(f"[Key 'm'] Beralih ke Mode Portal: {new_mode}")
-        elif key == ord('g'):
-            new_geo = quantum_engine.floating_geo.cycle()
-            print(f"[Key 'g'] Beralih ke Objek 3D: {new_geo}")
 
     cap.release()
     cv2.destroyAllWindows()
